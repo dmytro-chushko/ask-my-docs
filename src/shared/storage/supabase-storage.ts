@@ -256,6 +256,38 @@ export async function assertUploadedDocument(
   return { byteSize: data.size };
 }
 
+/**
+ * Download PDF bytes by storage path. ACL/ownership stays in the caller.
+ */
+export async function downloadDocumentObject(
+  path: string,
+): Promise<Uint8Array> {
+  const { config, client: supabase } = getStorage();
+  const normalized = path.trim();
+
+  if (
+    !normalized ||
+    !normalized.startsWith(`${config.assetsPrefix}/`) ||
+    !normalized.toLowerCase().endsWith('.pdf')
+  ) {
+    throw new AvatarStorageError(400, 'Invalid document path.');
+  }
+
+  const { data, error } = await supabase.storage
+    .from(config.bucket)
+    .download(normalized);
+
+  if (error !== null || data === null) {
+    throw new AvatarStorageError(400, 'Document file was not found.');
+  }
+
+  if (data.size > DOCUMENT_MAX_BYTES) {
+    throw new AvatarStorageError(400, 'Document file is too large.');
+  }
+
+  return new Uint8Array(await data.arrayBuffer());
+}
+
 export async function deleteDocumentObject(path: string): Promise<void> {
   const { config, client: supabase } = getStorage();
   const { error } = await supabase.storage.from(config.bucket).remove([path]);

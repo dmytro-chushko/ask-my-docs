@@ -31,6 +31,7 @@ export {
   createDocumentUploadIntent,
   deleteDocumentObject,
   deleteManagedAvatarIfPresent,
+  downloadDocumentObject,
   getAvatarPublicUrl,
   isManagedUserAvatar,
   isStorageConfigured,
