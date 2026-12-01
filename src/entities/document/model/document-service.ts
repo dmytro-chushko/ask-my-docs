@@ -9,6 +9,10 @@ import type {
   DocumentListResult,
 } from '@/shared/api';
 import { prisma } from '@/shared/db';
+import { EmbeddingError } from '@/shared/rag/embed';
+import { IngestError, ingestDocument } from '@/shared/rag/ingest';
+import { PdfParseError } from '@/shared/rag/parse-pdf';
+import { PersistChunksError } from '@/shared/rag/persist-chunks';
 import {
   assertUploadedDocument,
   AvatarStorageError,
@@ -17,6 +21,42 @@ import {
   type DocumentContentType,
   verifyAvatarConfirmToken,
 } from '@/shared/storage';
+
+const MAX_ERROR_MESSAGE_LENGTH = 240;
+
+function toSafeIngestErrorMessage(error: unknown): string {
+  if (error instanceof PdfParseError) {
+    return 'Could not read PDF text.';
+  }
+
+  if (error instanceof EmbeddingError) {
+    return 'Could not create embeddings.';
+  }
+
+  if (error instanceof PersistChunksError) {
+    return 'Could not save document chunks.';
+  }
+
+  if (error instanceof AvatarStorageError) {
+    return 'Could not download document.';
+  }
+
+  if (error instanceof IngestError) {
+    return truncateErrorMessage(error.message);
+  }
+
+  return 'Document processing failed.';
+}
+
+function truncateErrorMessage(message: string): string {
+  const normalized = message.trim().replace(/\s+/g, ' ');
+
+  if (normalized.length <= MAX_ERROR_MESSAGE_LENGTH) {
+    return normalized;
+  }
+
+  return `${normalized.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`;
+}
 
 export async function listDocumentsForUser(
   userId: string,
@@ -77,6 +117,59 @@ export async function confirmDocumentUploadForUser(
   } catch (error: unknown) {
     await deleteDocumentObject(body.path).catch(() => undefined);
     throw error;
+  }
+}
+
+/**
+ * Run ingest with document status transitions:
+ * uploaded|ready|failed → processing → ready | failed.
+ * Ownership is enforced here; ingest itself stays ACL-free.
+ */
+export async function processDocumentIngestForUser(
+  userId: string,
+  documentId: string,
+): Promise<DocumentDetail | null> {
+  const document = await prisma.document.findFirst({
+    where: { id: documentId, userId },
+  });
+
+  if (!document) {
+    return null;
+  }
+
+  await prisma.document.update({
+    where: { id: document.id },
+    data: {
+      status: 'processing',
+      errorMessage: null,
+    },
+  });
+
+  try {
+    await ingestDocument({
+      documentId: document.id,
+      storagePath: document.storagePath,
+    });
+
+    const ready = await prisma.document.update({
+      where: { id: document.id },
+      data: {
+        status: 'ready',
+        errorMessage: null,
+      },
+    });
+
+    return mapDocumentToDetail(ready);
+  } catch (error: unknown) {
+    const failed = await prisma.document.update({
+      where: { id: document.id },
+      data: {
+        status: 'failed',
+        errorMessage: toSafeIngestErrorMessage(error),
+      },
+    });
+
+    return mapDocumentToDetail(failed);
   }
 }
 
