@@ -100,6 +100,8 @@ export async function confirmDocumentUploadForUser(
   const { byteSize } = await assertUploadedDocument(body.path, userId);
   const title = body.title?.trim() || titleFromFilename(body.originalFilename);
 
+  let documentId: string;
+
   try {
     const document = await prisma.document.create({
       data: {
@@ -113,11 +115,20 @@ export async function confirmDocumentUploadForUser(
       },
     });
 
-    return mapDocumentToDetail(document);
+    documentId = document.id;
   } catch (error: unknown) {
     await deleteDocumentObject(body.path).catch(() => undefined);
     throw error;
   }
+
+  // Sync ingest: confirm response is ready | failed (not uploaded).
+  const ingested = await processDocumentIngestForUser(userId, documentId);
+
+  if (!ingested) {
+    throw new Error('Document missing after upload confirm.');
+  }
+
+  return ingested;
 }
 
 /**
