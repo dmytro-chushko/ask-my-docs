@@ -1,6 +1,7 @@
 import { initContract } from '@ts-rest/core';
 
 import { adminContract } from './admin.contract';
+import { chatContract } from './chat.contract';
 import { documentContract } from './document.contract';
 import { registrationContract } from './registration.contract';
 import { userContract } from './user.contract';
@@ -13,6 +14,7 @@ export const contract = c.router({
   registration: registrationContract,
   admin: adminContract,
   documents: documentContract,
+  chat: chatContract,
 });
 
 export type AppContract = typeof contract;
@@ -25,6 +27,14 @@ export { adminContract } from './admin.contract';
 export type { AdminContract } from './admin.contract';
 export { documentContract } from './document.contract';
 export type { DocumentContract } from './document.contract';
+export { chatContract } from './chat.contract';
+export type { ChatContract } from './chat.contract';
+export {
+  chatAskBodySchema,
+  chatAskResultSchema,
+  chatCitationSchema,
+} from './schemas/chat';
+export type { ChatAskBody, ChatAskResult, ChatCitation } from './schemas/chat';
 export { userMeSchema, roleSchema, AVATAR_MAX_BYTES } from './schemas/user';
 export type {
   UserMe,
