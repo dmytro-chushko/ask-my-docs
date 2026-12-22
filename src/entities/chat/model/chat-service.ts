@@ -1,5 +1,13 @@
 import { Prisma } from '@/generated/prisma/client';
-import type { ChatAskBody, ChatAskResult } from '@/shared/api';
+import type {
+  ChatAskBody,
+  ChatAskResult,
+  ChatCitation,
+  ChatMessage,
+  ChatMessagesQuery,
+  ChatMessagesResult,
+} from '@/shared/api';
+import { chatCitationSchema } from '@/shared/api/contracts/schemas/chat';
 import { prisma } from '@/shared/db';
 import { generateGroundedAnswer } from '@/shared/rag/generate';
 
@@ -81,4 +89,69 @@ export async function askChatForUser(
       assistant: assistantMessage.id,
     },
   };
+}
+
+function parseCitations(value: Prisma.JsonValue): ChatCitation[] {
+  const parsed = chatCitationSchema.array().safeParse(value);
+
+  return parsed.success ? parsed.data : [];
+}
+
+function mapChatMessage(row: {
+  id: string;
+  role: ChatMessage['role'];
+  content: string;
+  citationsJson: Prisma.JsonValue;
+  documentId: string | null;
+  createdAt: Date;
+}): ChatMessage {
+  return {
+    id: row.id,
+    role: row.role,
+    content: row.content,
+    citations:
+      row.role === 'assistant' ? parseCitations(row.citationsJson) : [],
+    documentId: row.documentId,
+    createdAt: row.createdAt,
+  };
+}
+
+/**
+ * List this user's chat messages oldest-first (chat thread order).
+ * Optional documentId limits to one owned document.
+ */
+export async function listChatMessagesForUser(
+  userId: string,
+  query: ChatMessagesQuery,
+): Promise<ChatMessagesResult> {
+  const documentId = query.documentId?.trim() || undefined;
+
+  if (documentId) {
+    const document = await prisma.document.findFirst({
+      where: { id: documentId, userId },
+      select: { id: true },
+    });
+
+    if (!document) {
+      throw new ChatAskError(404, 'Document not found');
+    }
+  }
+
+  const rows = await prisma.chatMessage.findMany({
+    where: {
+      userId,
+      ...(documentId ? { documentId } : {}),
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      role: true,
+      content: true,
+      citationsJson: true,
+      documentId: true,
+      createdAt: true,
+    },
+  });
+
+  return { items: rows.map(mapChatMessage) };
 }

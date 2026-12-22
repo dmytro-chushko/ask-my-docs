@@ -28,3 +28,30 @@ export const chatAskResultSchema = z.object({
 });
 
 export type ChatAskResult = z.infer<typeof chatAskResultSchema>;
+
+export const chatMessageRoleSchema = z.enum(['user', 'assistant']);
+
+export type ChatMessageRole = z.infer<typeof chatMessageRoleSchema>;
+
+export const chatMessageSchema = z.object({
+  id: z.string().min(1),
+  role: chatMessageRoleSchema,
+  content: z.string(),
+  citations: z.array(chatCitationSchema),
+  documentId: z.string().min(1).nullable(),
+  createdAt: z.coerce.date(),
+});
+
+export type ChatMessage = z.infer<typeof chatMessageSchema>;
+
+export const chatMessagesQuerySchema = z.object({
+  documentId: z.string().trim().min(1).optional(),
+});
+
+export type ChatMessagesQuery = z.infer<typeof chatMessagesQuerySchema>;
+
+export const chatMessagesResultSchema = z.object({
+  items: z.array(chatMessageSchema),
+});
+
+export type ChatMessagesResult = z.infer<typeof chatMessagesResultSchema>;

@@ -33,8 +33,20 @@ export {
   chatAskBodySchema,
   chatAskResultSchema,
   chatCitationSchema,
+  chatMessageRoleSchema,
+  chatMessageSchema,
+  chatMessagesQuerySchema,
+  chatMessagesResultSchema,
 } from './schemas/chat';
-export type { ChatAskBody, ChatAskResult, ChatCitation } from './schemas/chat';
+export type {
+  ChatAskBody,
+  ChatAskResult,
+  ChatCitation,
+  ChatMessage,
+  ChatMessageRole,
+  ChatMessagesQuery,
+  ChatMessagesResult,
+} from './schemas/chat';
 export { userMeSchema, roleSchema, AVATAR_MAX_BYTES } from './schemas/user';
 export type {
   UserMe,

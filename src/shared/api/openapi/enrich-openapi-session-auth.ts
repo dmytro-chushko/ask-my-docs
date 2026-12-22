@@ -41,6 +41,7 @@ const PROTECTED_OPERATIONS: ReadonlyArray<{
   { path: '/documents/{id}', method: 'delete' },
   { path: '/chat', method: 'post' },
   { path: '/chat/', method: 'post' },
+  { path: '/chat/messages', method: 'get' },
 ];
 /**
  * Adds OpenAPI cookie security scheme and marks session-protected routes.
