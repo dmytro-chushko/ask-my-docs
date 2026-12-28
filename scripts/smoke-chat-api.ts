@@ -54,26 +54,61 @@ async function signIn(email: string, password: string): Promise<string> {
   return cookie;
 }
 
+async function postChat(
+  body: unknown,
+  cookie?: string,
+): Promise<{ status: number; payload: unknown }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Origin: BASE_URL,
+  };
+
+  if (cookie) {
+    headers.Cookie = cookie;
+  }
+
+  const response = await fetch(`${BASE_URL}/api/chat`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  let payload: unknown = null;
+
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  return { status: response.status, payload };
+}
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
 async function main() {
   const email = process.env.SEED_USER_EMAIL?.trim() ?? '';
   const password = process.env.SEED_USER_PASSWORD?.trim() ?? '';
+  const adminEmail = process.env.SEED_ADMIN_EMAIL?.trim() ?? '';
 
   if (!email || !password) {
     throw new Error('SEED_USER_EMAIL and SEED_USER_PASSWORD are required.');
   }
 
-  const unauthenticated = await fetch(`${BASE_URL}/api/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Origin: BASE_URL,
-    },
-    body: JSON.stringify({ question: 'What is the vacation policy?' }),
+  if (!adminEmail) {
+    throw new Error(
+      'SEED_ADMIN_EMAIL is required for the foreign-document check.',
+    );
+  }
+
+  const unauthenticated = await postChat({
+    question: 'What is the vacation policy?',
   });
 
   if (unauthenticated.status !== 401) {
-    console.error('expected 401 without session, got:', unauthenticated.status);
-    process.exit(1);
+    fail(`expected 401 without session, got: ${unauthenticated.status}`);
   }
 
   const user = await prisma.user.findUnique({
@@ -85,28 +120,99 @@ async function main() {
     throw new Error(`Seed user not found: ${email}`);
   }
 
-  const smokeId = randomUUID();
-  const chunkContents = [
-    'Full-time employees receive 20 days of holiday per year in the first two years of service.',
-    'Holiday requests must be submitted on the company form with three weeks notice.',
-  ];
-  const embeddings = await embedTexts(chunkContents);
-
-  const document = await prisma.document.create({
-    data: {
-      userId: user.id,
-      title: `Smoke chat ${smokeId}`,
-      originalFilename: `smoke-chat-${smokeId}.pdf`,
-      storagePath: `assets/${user.id}/smoke-chat-${smokeId}.pdf`,
-      contentType: 'application/pdf',
-      byteSize: 1,
-      status: 'ready',
-    },
+  const otherUser = await prisma.user.findUnique({
+    where: { email: adminEmail.toLowerCase() },
+    select: { id: true },
   });
 
+  if (!otherUser || otherUser.id === user.id) {
+    throw new Error(
+      `Need a second seed user (${adminEmail}) to assert foreign documentId → 404.`,
+    );
+  }
+
+  const cookie = await signIn(email, password);
+
+  const emptyQuestion = await postChat({ question: '   ' }, cookie);
+
+  if (emptyQuestion.status !== 400) {
+    fail(`expected 400 for empty question, got: ${emptyQuestion.status}`);
+  }
+
+  const smokeId = randomUUID();
+  const createdDocumentIds: string[] = [];
   const createdMessageIds: string[] = [];
 
   try {
+    const foreignDocument = await prisma.document.create({
+      data: {
+        userId: otherUser.id,
+        title: `Smoke chat foreign ${smokeId}`,
+        originalFilename: `smoke-chat-foreign-${smokeId}.pdf`,
+        storagePath: `assets/${otherUser.id}/smoke-chat-foreign-${smokeId}.pdf`,
+        contentType: 'application/pdf',
+        byteSize: 1,
+        status: 'ready',
+      },
+    });
+    createdDocumentIds.push(foreignDocument.id);
+
+    const foreignAsk = await postChat(
+      {
+        question: 'How many holiday days do employees get?',
+        documentId: foreignDocument.id,
+      },
+      cookie,
+    );
+
+    if (foreignAsk.status !== 404) {
+      fail(`expected 404 for foreign documentId, got: ${foreignAsk.status}`);
+    }
+
+    const processingDocument = await prisma.document.create({
+      data: {
+        userId: user.id,
+        title: `Smoke chat processing ${smokeId}`,
+        originalFilename: `smoke-chat-processing-${smokeId}.pdf`,
+        storagePath: `assets/${user.id}/smoke-chat-processing-${smokeId}.pdf`,
+        contentType: 'application/pdf',
+        byteSize: 1,
+        status: 'processing',
+      },
+    });
+    createdDocumentIds.push(processingDocument.id);
+
+    const notReadyAsk = await postChat(
+      {
+        question: 'How many holiday days do employees get?',
+        documentId: processingDocument.id,
+      },
+      cookie,
+    );
+
+    if (notReadyAsk.status !== 400) {
+      fail(`expected 400 for non-ready document, got: ${notReadyAsk.status}`);
+    }
+
+    const chunkContents = [
+      'Full-time employees receive 20 days of holiday per year in the first two years of service.',
+      'Holiday requests must be submitted on the company form with three weeks notice.',
+    ];
+    const embeddings = await embedTexts(chunkContents);
+
+    const document = await prisma.document.create({
+      data: {
+        userId: user.id,
+        title: `Smoke chat ${smokeId}`,
+        originalFilename: `smoke-chat-${smokeId}.pdf`,
+        storagePath: `assets/${user.id}/smoke-chat-${smokeId}.pdf`,
+        contentType: 'application/pdf',
+        byteSize: 1,
+        status: 'ready',
+      },
+    });
+    createdDocumentIds.push(document.id);
+
     await replaceDocumentChunks(
       document.id,
       chunkContents.map((content, chunkIndex) => ({
@@ -116,50 +222,35 @@ async function main() {
       })),
     );
 
-    const cookie = await signIn(email, password);
-
-    const missingDoc = await fetch(`${BASE_URL}/api/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Cookie: cookie,
-        Origin: BASE_URL,
-      },
-      body: JSON.stringify({
+    const missingDoc = await postChat(
+      {
         question: 'What is the vacation policy?',
         documentId: 'missing-document-id',
-      }),
-    });
+      },
+      cookie,
+    );
 
     if (missingDoc.status !== 404) {
-      console.error(
-        'expected 404 for foreign/missing document, got:',
-        missingDoc.status,
-      );
-      process.exit(1);
+      fail(`expected 404 for missing document, got: ${missingDoc.status}`);
     }
 
-    const ask = await fetch(`${BASE_URL}/api/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Cookie: cookie,
-        Origin: BASE_URL,
-      },
-      body: JSON.stringify({
+    const ask = await postChat(
+      {
         question: 'How many holiday days do employees get?',
         documentId: document.id,
-      }),
-    });
+      },
+      cookie,
+    );
 
-    const payload: unknown = await ask.json();
-
-    if (ask.status !== 200 || payload === null || typeof payload !== 'object') {
-      console.error('ask failed:', ask.status, payload);
-      process.exit(1);
+    if (
+      ask.status !== 200 ||
+      ask.payload === null ||
+      typeof ask.payload !== 'object'
+    ) {
+      fail(`ask failed: ${ask.status} ${JSON.stringify(ask.payload)}`);
     }
 
-    const result = payload as {
+    const result = ask.payload as {
       answer?: unknown;
       citations?: unknown;
       messageIds?: { user?: unknown; assistant?: unknown };
@@ -187,12 +278,6 @@ async function main() {
 
     const citations = Array.isArray(result.citations) ? result.citations : [];
 
-    // console.log('documentId:', document.id);
-    // console.log('status:', ask.status);
-    // console.log('answer:', result.answer);
-    // console.log('citationCount:', citations.length);
-    // console.log('stored:', stored);
-
     const ok =
       typeof result.answer === 'string' &&
       result.answer.trim().length > 0 &&
@@ -213,10 +298,8 @@ async function main() {
           Array.isArray(row.citationsJson),
       );
 
-    // console.log('ok:', ok);
-
     if (!ok) {
-      process.exit(1);
+      fail('happy-path chat smoke failed: answer, citations, or DB messages');
     }
   } finally {
     if (createdMessageIds.length > 0) {
@@ -225,9 +308,11 @@ async function main() {
       });
     }
 
-    await prisma.document.delete({ where: { id: document.id } }).catch(() => {
-      // already gone
-    });
+    if (createdDocumentIds.length > 0) {
+      await prisma.document.deleteMany({
+        where: { id: { in: createdDocumentIds } },
+      });
+    }
   }
 }
 
